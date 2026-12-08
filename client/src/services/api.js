@@ -14,7 +14,7 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api
 
 const api = axios.create({
   baseURL: API_BASE,
-  timeout: 6000,
+  timeout: 45000,
   headers: {
     'Content-Type': 'application/json'
   }
@@ -53,37 +53,42 @@ const isRemoteDemo = () => {
 
 const isNetworkFailure = (err) => {
   if (!err) return true;
-  if (err.message && /network error|failed to fetch|econnrefused|timeout|blocked/i.test(err.message)) return true;
-  if (err.code && /err_network|econnaborted|etimedout/i.test(err.code)) return true;
-  if (!err.status || err.status >= 500) return true;
-  return true;
+  // Never swallow real HTTP errors returned by the backend (400/401/403/404/500/502/503)
+  if (err.status) return false;
+  if (err.code && /err_network/i.test(err.code)) return true;
+  if (err.message && /network error|failed to fetch|econnrefused|blocked/i.test(err.message)) return true;
+  return false;
 };
 
-// Safe wrapper that tries backend first, and seamlessly falls back to client mock engine
+// Safe wrapper that tries backend first, and falls back ONLY when backend is unreachable
 const withFallback = async (apiCall, fallbackGenerator) => {
-  // If viewing on a remote deployment (like Vercel) without a cloud backend configured,
-  // execute client mock engine immediately without attempting impossible localhost request
   if (isRemoteDemo()) {
     try {
       const fallbackData = await fallbackGenerator();
-      return { success: true, data: fallbackData };
+      return {
+        success: true,
+        data: fallbackData,
+        isOfflineDemo: true
+      };
     } catch (e) {
       console.warn('Fallback execution warning:', e);
-      return { success: true, data: null };
+      return { success: true, data: null, isOfflineDemo: true };
     }
   }
 
   try {
     return await apiCall();
   } catch (err) {
-    console.info('Fresher.AI: Backend unreachable, seamlessly executing in client demo mode.');
-    try {
+    if (isNetworkFailure(err)) {
+      console.warn('Fresher.AI: Backend unreachable, falling back to explicit client offline demo mode.');
       const fallbackData = await fallbackGenerator();
-      return { success: true, data: fallbackData };
-    } catch (e) {
-      console.warn('Fallback execution warning:', e);
-      return { success: true, data: null };
+      return {
+        success: true,
+        data: fallbackData,
+        isOfflineDemo: true
+      };
     }
+    throw err;
   }
 };
 
@@ -404,12 +409,14 @@ export const submitAnswer = (id, payload) => {
         const total = session.scores.reduce((sum, s) => sum + (s.score || 80), 0);
         session.overallScore = Math.round(total / session.scores.length);
       } else {
-        session.currentQuestion = session.questions[session.currentQuestionIndex];
-        session.secondsRemaining = 60;
-        session.previousFeedback = {
-          score: evaluation.score,
-          comment: evaluation.feedback
+        session.currentQuestion = {
+          ...session.questions[session.currentQuestionIndex],
+          difficulty: session.questions[session.currentQuestionIndex].difficulty || 'medium',
+          source: 'fallback',
+          fallbackReason: 'Backend server unreachable — running client offline demo mode.'
         };
+        session.secondsRemaining = 60;
+        session.previousFeedback = evaluation.feedback;
       }
 
       try {
@@ -417,11 +424,23 @@ export const submitAnswer = (id, payload) => {
       } catch (e) {}
 
       return {
+        finished: session.status === 'completed',
         status: session.status,
+        feedback: evaluation.feedback,
+        evaluation: {
+          score: evaluation.score,
+          feedback: evaluation.feedback,
+          suggestedImprovements: evaluation.suggestions || [],
+          source: 'fallback'
+        },
         currentQuestion: session.currentQuestion,
         nextQuestion: session.currentQuestion,
-        previousFeedback: session.previousFeedback,
-        overallScore: session.overallScore
+        previousFeedback: evaluation.feedback,
+        overallScore: session.overallScore,
+        llmStatus: {
+          source: 'fallback',
+          fallbackReason: 'Backend server unreachable — running client offline demo mode.'
+        }
       };
     }
   );

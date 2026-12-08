@@ -5,7 +5,6 @@ import mongoose from 'mongoose';
 import axios from 'axios';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
-import dotenv from 'dotenv';
 import {
   logger,
   AppError,
@@ -13,12 +12,11 @@ import {
   errorHandler,
   createInterviewSchema,
   submitAnswerSchema,
-  createRedisClient
+  createRedisClient,
+  getLLMConfig
 } from '@fresher-ai/shared';
 import { Interview } from './models.js';
-import { generateQuestionForSession } from './graph.js';
-
-dotenv.config();
+import { createInterviewAgentGraph } from './graph.js';
 
 const app = express();
 const PORT = process.env.PORT || process.env.INTERVIEW_SERVICE_PORT || 5003;
@@ -41,14 +39,20 @@ const memInterviews = new Map();
 const seedInterviewTech = {
   _id: 'demo_interview_tech_1',
   userId: '6650a1b2c3d4e5f6a7b8c9d0',
+  candidateId: 'demo_user_harini_123',
   role: 'Backend Developer',
   type: 'technical',
   useResume: true,
   status: 'completed',
   totalQuestions: 6,
   currentIndex: 6,
+  currentTopic: 'System Design',
+  coveredTopics: ['JavaScript', 'React', 'Closures', 'MongoDB', 'Algorithms', 'System Design'],
+  difficulty: 'hard',
+  strongAreas: ['Algorithms', 'JavaScript Internals', 'Distributed Caching'],
+  weakAreas: ['Query Profiling'],
   overallScore: 88,
-  summary: 'The candidate demonstrated strong technical proficiency across JavaScript runtime internals, asynchronous patterns, database design, algorithms, and distributed caching systems. Responses were structured, articulate, and backed by working code snippets.',
+  summary: 'The candidate demonstrated strong technical proficiency across JavaScript runtime internals, asynchronous patterns, database design, algorithms, and distributed caching systems.',
   strengths: [
     'High algorithmic problem-solving speed and optimal O(N) Kadane implementation',
     'Accurate understanding of JavaScript closures, scopes, and prototype mechanics',
@@ -65,15 +69,18 @@ const seedInterviewTech = {
     'Refine system design diagrams and back-of-the-envelope capacity estimations.'
   ],
   reportStatus: 'ready',
+  reportSource: 'seed',
   startedAt: new Date(Date.now() - 7200000).toISOString(),
   completedAt: new Date(Date.now() - 6600000).toISOString(),
   questions: [
     {
       index: 1,
       text: 'What is the difference between null and undefined in JavaScript, and how do they behave in type comparisons?',
+      topic: 'JavaScript Fundamentals',
       difficulty: 'easy',
+      source: 'seed',
       askedAt: new Date(Date.now() - 7200000).toISOString(),
-      answer: 'undefined means a variable has been declared but has not yet been assigned a value, whereas null is an assignment value that represents the intentional absence of any object value. With typeof, undefined returns undefined, while null returns object. With loose equality (==), they are equal, but with strict equality (===), they are not.',
+      answer: 'undefined means a variable has been declared but has not yet been assigned a value, whereas null is an assignment value that represents the intentional absence of any object value.',
       code: '',
       timedOut: false,
       scores: { score: 88, clarity: 85, relevance: 90, communication: 86, correctness: 90, detail: 84, efficiency: 85, creativity: 80, problemSolving: 88 },
@@ -83,21 +90,25 @@ const seedInterviewTech = {
     {
       index: 2,
       text: 'How do you handle state management in a React application? When would you choose Context API versus external state libraries?',
+      topic: 'React State Management',
       difficulty: 'easy',
+      source: 'seed',
       askedAt: new Date(Date.now() - 7100000).toISOString(),
-      answer: 'For local component state, useState and useReducer are ideal. For low-frequency global data like theme or current user authentication, React Context API works well. For high-frequency state updates across diverse components, external libraries like Redux Toolkit or Zustand prevent unnecessary re-renders with selectors.',
+      answer: 'For local component state, useState and useReducer are ideal. For low-frequency global data like theme or auth, Context API works well. For high-frequency updates, Redux Toolkit or Zustand prevent unnecessary re-renders.',
       code: '',
       timedOut: false,
       scores: { score: 85, clarity: 86, relevance: 88, communication: 84, correctness: 86, detail: 82, efficiency: 85, creativity: 80, problemSolving: 85 },
       feedback: 'Very clear distinction between local component state and global selector-based architectures.',
-      suggestedImprovements: ['You can also mention server state tools like TanStack Query.']
+      suggestedImprovements: ['Mention server state tools like TanStack Query.']
     },
     {
       index: 3,
       text: 'Explain the concept of closures in JavaScript and provide an example use case.',
+      topic: 'Closures & Scope',
       difficulty: 'medium',
+      source: 'seed',
       askedAt: new Date(Date.now() - 7000000).toISOString(),
-      answer: 'A closure is the combination of a function bundled together with references to its surrounding lexical environment. Closures allow an inner function to retain access to variables from an outer function even after the outer function has finished executing.',
+      answer: 'A closure is the combination of a function bundled together with references to its surrounding lexical environment.',
       code: 'function createCounter() {\n  let count = 0;\n  return () => ++count;\n}',
       timedOut: false,
       scores: { score: 90, clarity: 92, relevance: 90, communication: 90, correctness: 92, detail: 88, efficiency: 90, creativity: 85, problemSolving: 92 },
@@ -107,9 +118,11 @@ const seedInterviewTech = {
     {
       index: 4,
       text: 'How do you design database indexes in MongoDB to optimize search queries on a large collection?',
+      topic: 'DBMS & Indexing',
       difficulty: 'medium',
+      source: 'seed',
       askedAt: new Date(Date.now() - 6900000).toISOString(),
-      answer: 'Indexes support efficient execution of queries in MongoDB by storing a small portion of the collection data set in an easy-to-traverse B-tree structure. For compound indexes, the Equality, Sort, Range (ESR) rule should be followed.',
+      answer: 'Indexes support efficient execution of queries in MongoDB using B-tree structures following the Equality, Sort, Range (ESR) rule.',
       code: 'db.users.createIndex({ status: 1, createdAt: -1 });',
       timedOut: false,
       scores: { score: 82, clarity: 80, relevance: 85, communication: 82, correctness: 84, detail: 80, efficiency: 82, creativity: 78, problemSolving: 84 },
@@ -119,7 +132,9 @@ const seedInterviewTech = {
     {
       index: 5,
       text: 'Write a JavaScript function to find the maximum subarray sum (Kadane’s algorithm) in O(N) time.',
+      topic: 'DSA & Coding',
       difficulty: 'hard',
+      source: 'seed',
       askedAt: new Date(Date.now() - 6800000).toISOString(),
       answer: 'Here is the implementation of Kadane algorithm that tracks current subarray sum and updates the global maximum:',
       code: 'function maxSubArray(nums) {\n  let currentMax = nums[0];\n  let globalMax = nums[0];\n  for (let i = 1; i < nums.length; i++) {\n    currentMax = Math.max(nums[i], currentMax + nums[i]);\n    globalMax = Math.max(globalMax, currentMax);\n  }\n  return globalMax;\n}',
@@ -131,18 +146,71 @@ const seedInterviewTech = {
     {
       index: 6,
       text: 'How would you architect a distributed rate limiter that handles 100,000 requests per second across microservices?',
+      topic: 'System Design',
       difficulty: 'hard',
+      source: 'seed',
       askedAt: new Date(Date.now() - 6700000).toISOString(),
-      answer: 'I would use Redis with a sliding window log or token bucket algorithm implemented via Lua scripts to ensure atomic execution. For high availability at 100k req/sec, Redis cluster mode or local in-memory token buffering at the API gateway level before batching updates to Redis minimizes network round-trips.',
+      answer: 'Use Redis with a sliding window log or token bucket algorithm implemented via Lua scripts to ensure atomic execution.',
       code: '',
       timedOut: false,
       scores: { score: 86, clarity: 85, relevance: 88, communication: 85, correctness: 88, detail: 84, efficiency: 88, creativity: 84, problemSolving: 88 },
-      feedback: 'Solid architectural proposal emphasizing atomicity with Redis Lua scripts and gateway batching.',
+      feedback: 'Solid architectural proposal emphasizing atomicity with Redis Lua scripts.',
       suggestedImprovements: ['Mention Redis Sentinel for automatic failover.']
     }
   ]
 };
 memInterviews.set(seedInterviewTech._id, seedInterviewTech);
+
+// Persistent Session Helpers
+async function getSessionRecord(sessionId) {
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const doc = mongoose.Types.ObjectId.isValid(sessionId)
+        ? await Interview.findById(sessionId)
+        : await Interview.findOne({ _id: sessionId });
+      if (doc) return doc;
+    } catch (e) {
+      // fallback to memory
+    }
+  }
+  return memInterviews.get(String(sessionId)) || null;
+}
+
+async function saveSessionRecord(session) {
+  const idStr = session._id.toString();
+  if (typeof session.save === 'function') {
+    await session.save();
+  }
+  memInterviews.set(idStr, session.toObject ? session.toObject() : session);
+  return session;
+}
+
+function assertSessionOwnership(interview, user) {
+  const ownerCandidate = interview.candidateId?.toString();
+  const ownerUser = interview.userId?.toString();
+  const reqCandidate = user.firebaseUid?.toString();
+  const reqUser = user._id?.toString();
+
+  const matchesCandidate = ownerCandidate && reqCandidate && ownerCandidate === reqCandidate;
+  const matchesUser = ownerUser && reqUser && ownerUser === reqUser;
+
+  if (!matchesCandidate && !matchesUser) {
+    throw new AppError(
+      'Access denied: You do not have permission to access another candidate\'s interview session.',
+      403,
+      ErrorCodes.FORBIDDEN
+    );
+  }
+}
+
+// Initialize LangGraph Interview Agent
+const interviewAgentGraph = createInterviewAgentGraph({
+  getSessionRecord,
+  saveSessionRecord,
+  redis,
+  feedbackServiceUrl: FEEDBACK_SERVICE_URL,
+  userServiceUrl: USER_SERVICE_URL
+});
 
 // Initialize BullMQ Queue with error handling
 let reportQueue = null;
@@ -153,7 +221,7 @@ try {
     retryStrategy: () => null
   });
   queueConnection.on('error', (err) => {
-    logger.warn(`BullMQ Redis queue connection notice: ${err.message}. Direct report generation active.`);
+    logger.warn(`BullMQ Redis queue connection notice: ${err.message}. Direct LangGraph report generation active.`);
   });
   reportQueue = new Queue('report-generation', { connection: queueConnection });
   reportQueue.on('error', (err) => {
@@ -176,24 +244,37 @@ app.get('/health', (req, res) => {
     service: 'interview-service',
     status: 'healthy',
     db: mongoose.connection.readyState === 1 ? 'mongodb' : 'in-memory-ready',
+    llm: getLLMConfig(),
     timestamp: new Date().toISOString()
   });
 });
 
-// Middleware to resolve User from header
+// Middleware to resolve User (including real uploaded resume from MongoDB or User Service)
 const getUserIdFromHeader = async (req) => {
   const firebaseUid = req.headers['x-user-id'] || 'demo_user_harini_123';
+
   if (mongoose.connection.readyState === 1) {
     try {
       const usersCollection = mongoose.connection.collection('users');
       const user = await usersCollection.findOne({ firebaseUid });
       if (user) return user;
     } catch (e) {
-      // fallback
+      // fall through
     }
   }
 
-  // Return fallback user
+  // Fetch authoritative user & uploaded resume from user-service
+  try {
+    const userRes = await axios.get(`${USER_SERVICE_URL}/internal/user/${encodeURIComponent(firebaseUid)}`, {
+      timeout: 2000
+    });
+    if (userRes?.data?.data) {
+      return userRes.data.data;
+    }
+  } catch (e) {
+    // non-blocking fallback
+  }
+
   return {
     _id: '6650a1b2c3d4e5f6a7b8c9d0',
     firebaseUid,
@@ -209,16 +290,17 @@ const getUserIdFromHeader = async (req) => {
 // REST API Routes
 // ==========================================
 
-// POST /api/interviews: Create and start a new 6-question mock interview
+// POST /api/interviews: Create and start a new adaptive LangGraph mock interview
 app.post('/api/interviews', async (req, res, next) => {
   try {
     const user = await getUserIdFromHeader(req);
     const { role, type, useResume } = createInterviewSchema.parse(req.body);
+    const totalQuestions = Number(process.env.TOTAL_QUESTIONS) || 6;
 
     // 1. Deduct 50 coins via user-service
     try {
       await axios.post(`${USER_SERVICE_URL}/internal/deduct-coins`, {
-        userId: user._id,
+        userId: user._id || user.firebaseUid,
         amount: 50,
         reason: `AI Mock Interview: ${role} (${type.toUpperCase()})`
       });
@@ -227,30 +309,61 @@ app.post('/api/interviews', async (req, res, next) => {
       return next(new AppError(msg, 400, ErrorCodes.INSUFFICIENT_COINS));
     }
 
-    // 2. Generate Question 1
-    const resumeText = (useResume && user.resume) ? user.resume.text : '';
-    const q1 = await generateQuestionForSession({
-      role,
-      type,
-      currentIndex: 1,
-      useResume,
-      resumeText,
-      previousQuestions: []
-    });
+    // 2. Prepare session ID and invoke LangGraph Agent for Question 1
+    const tempSessionId = `interview_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const resumeText = (useResume && user.resume?.text) ? user.resume.text : '';
+
+    const agentResult = await interviewAgentGraph.invoke(
+      {
+        sessionId: tempSessionId,
+        candidateId: user.firebaseUid,
+        role,
+        interviewType: type,
+        useResume,
+        resumeText,
+        questionNumber: 1,
+        totalQuestions,
+        latestAnswer: null,
+        difficulty: 'easy'
+      },
+      { configurable: { thread_id: tempSessionId } }
+    );
+
+    const q1 = agentResult.generatedQuestion;
+    if (!q1?.text) {
+      return next(new AppError('Interview Agent failed to generate opening question.', 502, ErrorCodes.LLM_ERROR));
+    }
 
     const interviewData = {
-      _id: 'interview_' + Date.now(),
+      _id: tempSessionId,
       userId: user._id,
+      candidateId: user.firebaseUid,
       role,
       type,
       useResume,
+      resumeContext: resumeText.slice(0, 4000),
+      resumeAnalysis: agentResult.resumeAnalysis || null,
       status: 'in_progress',
-      totalQuestions: 6,
+      totalQuestions,
       currentIndex: 1,
+      currentTopic: q1.topic,
+      coveredTopics: agentResult.coveredTopics || [q1.topic],
+      difficulty: q1.difficulty || 'easy',
+      strongAreas: [],
+      weakAreas: [],
+      toolHistory: agentResult.toolHistory || [],
       questions: [{
         index: 1,
         text: q1.text,
+        topic: q1.topic,
         difficulty: q1.difficulty,
+        isFollowUp: false,
+        followUpReason: '',
+        requiresCode: Boolean(q1.requiresCode),
+        source: q1.source,
+        provider: q1.provider || '',
+        model: q1.model || '',
+        fallbackReason: q1.fallbackReason || '',
         askedAt: new Date().toISOString()
       }],
       startedAt: new Date().toISOString(),
@@ -259,72 +372,82 @@ app.post('/api/interviews', async (req, res, next) => {
 
     if (mongoose.connection.readyState === 1) {
       try {
-        const interviewDoc = await Interview.create(interviewData);
-        interviewData._id = interviewDoc._id;
+        // Remove string _id before MongoDB ObjectId creation
+        const { _id: _omit, ...mongoPayload } = interviewData;
+        const interviewDoc = await Interview.create(mongoPayload);
+        interviewData._id = interviewDoc._id.toString();
       } catch (e) {
-        // fallback
+        logger.warn(`MongoDB interview creation fallback to memory: ${e.message}`);
       }
     }
 
     memInterviews.set(interviewData._id.toString(), interviewData);
 
-    // 3. Store live session state in Redis for 60s timer server-side enforcement
+    // 3. Persist live session & agent state in Redis
     const sessionState = {
+      candidateId: user.firebaseUid,
       currentIndex: 1,
-      questionStartTimestamp: Date.now()
+      questionStartTimestamp: Date.now(),
+      currentTopic: interviewData.currentTopic,
+      difficulty: interviewData.difficulty,
+      coveredTopics: interviewData.coveredTopics,
+      strongAreas: interviewData.strongAreas,
+      weakAreas: interviewData.weakAreas
     };
     await redis.set(`session:interview:${interviewData._id}`, JSON.stringify(sessionState), 'EX', 3600);
 
     res.json({
       success: true,
-      data: interviewData
+      data: {
+        ...interviewData,
+        llmStatus: {
+          source: q1.source,
+          provider: q1.provider,
+          model: q1.model,
+          fallbackReason: q1.fallbackReason
+        }
+      }
     });
   } catch (err) {
     next(err);
   }
 });
 
-// GET /api/interviews: List all user interviews
+// GET /api/interviews: List all interviews owned by the authenticated candidate
 app.get('/api/interviews', async (req, res, next) => {
   try {
     const user = await getUserIdFromHeader(req);
     if (mongoose.connection.readyState === 1) {
       try {
-        const interviews = await Interview.find({ userId: user._id }).sort({ createdAt: -1 });
+        const interviews = await Interview.find({
+          $or: [{ userId: user._id }, { candidateId: user.firebaseUid }]
+        }).sort({ createdAt: -1 });
         if (interviews.length > 0) return res.json({ success: true, data: interviews });
       } catch (e) {
         // fallback
       }
     }
 
-    const userList = Array.from(memInterviews.values()).filter(i => i.userId.toString() === user._id.toString());
+    const userList = Array.from(memInterviews.values()).filter(
+      (i) => i.candidateId === user.firebaseUid || i.userId?.toString() === user._id?.toString()
+    );
     res.json({ success: true, data: userList });
   } catch (err) {
     next(err);
   }
 });
 
-// GET /api/interviews/:id: Fetch live interview session state & timer
+// GET /api/interviews/:id: Fetch live interview session state, timer & agent context
 app.get('/api/interviews/:id', async (req, res, next) => {
   try {
     const user = await getUserIdFromHeader(req);
-    let interview = null;
-
-    if (mongoose.connection.readyState === 1) {
-      try {
-        interview = await Interview.findById(req.params.id);
-      } catch (e) {
-        // fallback
-      }
-    }
-
-    if (!interview) {
-      interview = memInterviews.get(req.params.id);
-    }
+    const interview = await getSessionRecord(req.params.id);
 
     if (!interview) {
       return next(new AppError('Interview session not found', 404, ErrorCodes.NOT_FOUND));
     }
+
+    assertSessionOwnership(interview, user);
 
     if (interview.status === 'completed') {
       return res.json({
@@ -338,13 +461,14 @@ app.get('/api/interviews/:id', async (req, res, next) => {
       });
     }
 
-    // Read Redis session state for 60s timer calculation
+    // Read Redis session state for 60s timer calculation & agent metadata
     let secondsRemaining = 60;
+    let redisMeta = null;
     try {
       const rawSession = await redis.get(`session:interview:${interview._id}`);
       if (rawSession) {
-        const parsed = JSON.parse(rawSession);
-        const elapsedSec = Math.floor((Date.now() - parsed.questionStartTimestamp) / 1000);
+        redisMeta = JSON.parse(rawSession);
+        const elapsedSec = Math.floor((Date.now() - redisMeta.questionStartTimestamp) / 1000);
         secondsRemaining = Math.max(0, 60 - elapsedSec);
       }
     } catch (e) {
@@ -353,6 +477,18 @@ app.get('/api/interviews/:id', async (req, res, next) => {
 
     const currentQuestion = interview.questions[interview.currentIndex - 1] || interview.questions[0];
     const prevQuestion = interview.currentIndex > 1 ? interview.questions[interview.currentIndex - 2] : null;
+    const conversationHistory = interview.questions
+      .slice(0, Math.max(0, interview.currentIndex - 1))
+      .map((q) => ({
+        index: q.index,
+        question: q.text,
+        topic: q.topic,
+        difficulty: q.difficulty,
+        isFollowUp: Boolean(q.isFollowUp),
+        answer: q.answer,
+        score: q.scores?.score ?? 0,
+        feedback: q.feedback
+      }));
 
     res.json({
       success: true,
@@ -360,12 +496,30 @@ app.get('/api/interviews/:id', async (req, res, next) => {
         _id: interview._id,
         role: interview.role,
         type: interview.type,
+        useResume: Boolean(interview.useResume),
         status: interview.status,
         currentIndex: interview.currentIndex,
-        totalQuestions: interview.totalQuestions,
+        totalQuestions: interview.totalQuestions || 6,
         currentQuestion,
         secondsRemaining,
-        previousFeedback: prevQuestion?.feedback || null
+        previousFeedback: prevQuestion?.feedback || null,
+        previousEvaluation: prevQuestion ? {
+          score: prevQuestion.scores?.score ?? 0,
+          feedback: prevQuestion.feedback,
+          suggestedImprovements: prevQuestion.suggestedImprovements || []
+        } : null,
+        currentTopic: redisMeta?.currentTopic || currentQuestion?.topic || interview.currentTopic,
+        difficulty: redisMeta?.difficulty || currentQuestion?.difficulty || interview.difficulty,
+        coveredTopics: redisMeta?.coveredTopics || interview.coveredTopics || [],
+        strongAreas: redisMeta?.strongAreas || interview.strongAreas || [],
+        weakAreas: redisMeta?.weakAreas || interview.weakAreas || [],
+        conversationHistory,
+        llmStatus: {
+          source: currentQuestion?.source || 'llm',
+          provider: currentQuestion?.provider || null,
+          model: currentQuestion?.model || null,
+          fallbackReason: currentQuestion?.fallbackReason || null
+        }
       }
     });
   } catch (err) {
@@ -373,28 +527,18 @@ app.get('/api/interviews/:id', async (req, res, next) => {
   }
 });
 
-// POST /api/interviews/:id/answer: Submit answer, evaluate, advance question or complete
+// POST /api/interviews/:id/answer: Save answer -> LangGraph evaluates -> updates state -> decides & generates next question
 app.post('/api/interviews/:id/answer', async (req, res, next) => {
   try {
     const user = await getUserIdFromHeader(req);
     const { answer, code = '', timedOut = false } = submitAnswerSchema.parse(req.body);
 
-    let interview = null;
-    if (mongoose.connection.readyState === 1) {
-      try {
-        interview = await Interview.findById(req.params.id);
-      } catch (e) {
-        // fallback
-      }
-    }
-
-    if (!interview) {
-      interview = memInterviews.get(req.params.id);
-    }
-
+    const interview = await getSessionRecord(req.params.id);
     if (!interview) {
       return next(new AppError('Interview session not found', 404, ErrorCodes.NOT_FOUND));
     }
+
+    assertSessionOwnership(interview, user);
 
     if (interview.status === 'completed') {
       return res.json({
@@ -404,6 +548,7 @@ app.post('/api/interviews/:id/answer', async (req, res, next) => {
     }
 
     const currentIdx = interview.currentIndex;
+    const totalQuestions = interview.totalQuestions || 6;
     const currentQ = interview.questions[currentIdx - 1];
 
     if (!currentQ) {
@@ -426,51 +571,45 @@ app.post('/api/interviews/:id/answer', async (req, res, next) => {
       // Non-blocking
     }
 
-    // 2. Evaluate answer via feedback-service
-    let evaluation;
-    try {
-      const evalRes = await axios.post(`${FEEDBACK_SERVICE_URL}/internal/evaluate`, {
-        question: currentQ.text,
-        answer: isTimedOut && !answer.trim() ? 'No answer provided. Time over.' : answer,
-        code,
-        role: interview.role,
-        type: interview.type,
-        timedOut: isTimedOut
-      });
-      evaluation = evalRes.data.data;
-    } catch (evalErr) {
-      logger.warn(`Feedback service evaluation call note: ${evalErr.message}. Utilizing local evaluation synthesis.`);
-      evaluation = isTimedOut ? {
-        score: 0,
-        clarity: 0,
-        relevance: 0,
-        communication: 0,
-        correctness: 0,
-        detail: 0,
-        efficiency: 0,
-        creativity: 0,
-        problemSolving: 0,
-        feedback: "No answer was provided, so it's impossible to assess the candidate's knowledge.",
-        suggestedImprovements: ["Provide an answer."]
-      } : {
-        score: 78,
-        clarity: 80,
-        relevance: 82,
-        communication: 78,
-        correctness: 76,
-        detail: 72,
-        efficiency: 75,
-        creativity: 72,
-        problemSolving: 78,
-        feedback: "Good explanation with reasonable conceptual understanding.",
-        suggestedImprovements: ["Include more specific code implementation details.", "Mention performance implications."]
-      };
-    }
+    const finalAnswerText = isTimedOut && !answer.trim() ? 'No answer provided. Time over.' : answer;
 
-    // 3. Update current question in DB or memory
-    currentQ.answer = isTimedOut && !answer.trim() ? 'No answer provided. Time over.' : answer;
+    // 2. Save candidate's answer immediately before LangGraph evaluation/planning
+    currentQ.answer = finalAnswerText;
     currentQ.code = code;
     currentQ.timedOut = isTimedOut;
+
+    // 3. Run LangGraph Interview Agent: evaluate_turn -> adjust_difficulty -> agent_orchestrator -> ToolNode -> next question or report
+    const sessionIdStr = interview._id.toString();
+    const agentResult = await interviewAgentGraph.invoke(
+      {
+        sessionId: sessionIdStr,
+        candidateId: user.firebaseUid,
+        role: interview.role,
+        interviewType: interview.type,
+        useResume: Boolean(interview.useResume),
+        resumeText: interview.resumeContext || '',
+        resumeAnalysis: interview.resumeAnalysis || null,
+        questionNumber: currentIdx,
+        totalQuestions,
+        latestQuestionText: currentQ.text,
+        latestAnswer: finalAnswerText,
+        latestCode: code,
+        latestTimedOut: isTimedOut,
+        currentTopic: currentQ.topic || interview.currentTopic,
+        coveredTopics: interview.coveredTopics || [],
+        difficulty: interview.difficulty || currentQ.difficulty || 'easy',
+        strongAreas: interview.strongAreas || [],
+        weakAreas: interview.weakAreas || []
+      },
+      { configurable: { thread_id: sessionIdStr } }
+    );
+
+    const evaluation = agentResult.latestEvaluation;
+    if (!evaluation) {
+      return next(new AppError('Answer evaluation failed inside Interview Agent.', 502, ErrorCodes.LLM_ERROR));
+    }
+
+    // 4. Persist evaluation scores on current question
     currentQ.scores = {
       score: evaluation.score,
       clarity: evaluation.clarity,
@@ -483,44 +622,56 @@ app.post('/api/interviews/:id/answer', async (req, res, next) => {
       problemSolving: evaluation.problemSolving
     };
     currentQ.feedback = evaluation.feedback;
-    currentQ.suggestedImprovements = evaluation.suggestedImprovements;
+    currentQ.suggestedImprovements = evaluation.suggestedImprovements || [];
+    currentQ.evaluationSource = evaluation.source || 'llm';
 
-    // 4. Advance or Complete Session
-    if (currentIdx < 6) {
-      // Generate Next Question
+    // Update persistent agent state fields
+    interview.difficulty = agentResult.difficulty || interview.difficulty;
+    interview.currentTopic = agentResult.currentTopic || interview.currentTopic;
+    interview.coveredTopics = agentResult.coveredTopics || interview.coveredTopics;
+    interview.strongAreas = agentResult.strongAreas || interview.strongAreas;
+    interview.weakAreas = agentResult.weakAreas || interview.weakAreas;
+    if (Array.isArray(agentResult.toolHistory)) {
+      interview.toolHistory = [...(interview.toolHistory || []), ...agentResult.toolHistory].slice(-30);
+    }
+
+    // 5. Advance or Complete Session
+    if (currentIdx < totalQuestions) {
+      const nextQData = agentResult.generatedQuestion;
+      if (!nextQData?.text) {
+        return next(new AppError('Interview Agent failed to produce the next question.', 502, ErrorCodes.LLM_ERROR));
+      }
+
       const nextIdx = currentIdx + 1;
-      const prevTexts = interview.questions.map(q => q.text);
-      const resumeText = (interview.useResume && user.resume) ? user.resume.text : '';
-
-      const nextQ = await generateQuestionForSession({
-        role: interview.role,
-        type: interview.type,
-        currentIndex: nextIdx,
-        useResume: interview.useResume,
-        resumeText,
-        previousQuestions: prevTexts
-      });
-
       const newQ = {
         index: nextIdx,
-        text: nextQ.text,
-        difficulty: nextQ.difficulty,
+        text: nextQData.text,
+        topic: nextQData.topic || interview.currentTopic,
+        difficulty: nextQData.difficulty || interview.difficulty,
+        isFollowUp: Boolean(nextQData.isFollowUp),
+        followUpReason: nextQData.followUpReason || '',
+        requiresCode: Boolean(nextQData.requiresCode),
+        source: nextQData.source || 'llm',
+        provider: nextQData.provider || '',
+        model: nextQData.model || '',
+        fallbackReason: nextQData.fallbackReason || '',
         askedAt: new Date().toISOString()
       };
 
       interview.questions.push(newQ);
       interview.currentIndex = nextIdx;
+      await saveSessionRecord(interview);
 
-      if (interview.save) {
-        await interview.save();
-      } else {
-        memInterviews.set(interview._id.toString(), interview);
-      }
-
-      // Reset Redis timer for next question
-      await redis.set(`session:interview:${interview._id}`, JSON.stringify({
+      // Update Redis timer & agent state
+      await redis.set(`session:interview:${sessionIdStr}`, JSON.stringify({
+        candidateId: user.firebaseUid,
         currentIndex: nextIdx,
-        questionStartTimestamp: Date.now()
+        questionStartTimestamp: Date.now(),
+        currentTopic: interview.currentTopic,
+        difficulty: interview.difficulty,
+        coveredTopics: interview.coveredTopics,
+        strongAreas: interview.strongAreas,
+        weakAreas: interview.weakAreas
       }), 'EX', 3600);
 
       return res.json({
@@ -528,64 +679,56 @@ app.post('/api/interviews/:id/answer', async (req, res, next) => {
         data: {
           finished: false,
           feedback: evaluation.feedback,
-          nextQuestion: interview.questions[interview.questions.length - 1]
+          evaluation: {
+            score: evaluation.score,
+            feedback: evaluation.feedback,
+            suggestedImprovements: evaluation.suggestedImprovements,
+            source: evaluation.source
+          },
+          nextQuestion: interview.questions[interview.questions.length - 1],
+          agentState: {
+            difficulty: interview.difficulty,
+            currentTopic: interview.currentTopic,
+            coveredTopics: interview.coveredTopics,
+            strongAreas: interview.strongAreas,
+            weakAreas: interview.weakAreas,
+            isFollowUp: newQ.isFollowUp,
+            followUpReason: newQ.followUpReason
+          },
+          llmStatus: {
+            source: newQ.source,
+            provider: newQ.provider,
+            model: newQ.model,
+            fallbackReason: newQ.fallbackReason
+          }
         }
       });
     } else {
-      // 6th Question Completed: Mark status completed, enqueue report generation
+      // Final Question Completed: report was already synthesized by LangGraph complete_interview node
+      const finalReport = agentResult.finalReport;
       interview.status = 'completed';
-      interview.reportStatus = 'pending';
       interview.completedAt = new Date().toISOString();
-
-      if (interview.save) {
-        await interview.save();
+      if (finalReport) {
+        interview.overallScore = finalReport.overallScore;
+        interview.summary = finalReport.summary;
+        interview.strengths = finalReport.strengths;
+        interview.areasToImprove = finalReport.areasToImprove;
+        interview.recommendations = finalReport.recommendations;
+        interview.reportStatus = 'ready';
+        interview.reportSource = finalReport.source || 'llm';
       } else {
-        memInterviews.set(interview._id.toString(), interview);
+        interview.reportStatus = 'pending';
       }
 
-      // Remove Redis session timer key
-      await redis.del(`session:interview:${interview._id}`);
+      await saveSessionRecord(interview);
+      await redis.del(`session:interview:${sessionIdStr}`);
 
-      // Push to BullMQ report-generation queue or trigger fallback
-      let queuedViaBull = false;
-      if (reportQueue) {
+      if (!finalReport && reportQueue) {
         try {
-          await reportQueue.add('generate-report', { interviewId: interview._id.toString() });
-          queuedViaBull = true;
-          logger.info(`Interview ${interview._id} enqueued to BullMQ report-generation`);
+          await reportQueue.add('generate-report', { interviewId: sessionIdStr });
         } catch (queueErr) {
           logger.warn(`BullMQ add job notice: ${queueErr.message}`);
         }
-      }
-
-      // If BullMQ is offline or fallback, trigger direct report generation via feedback-service
-      if (!queuedViaBull) {
-        try {
-          axios.post(`${FEEDBACK_SERVICE_URL}/internal/generate-report`, {
-            interviewId: interview._id.toString()
-          }).then(res => {
-            if (res.data?.data && memInterviews.has(interview._id.toString())) {
-              const mem = memInterviews.get(interview._id.toString());
-              mem.overallScore = res.data.data.overallScore;
-              mem.summary = res.data.data.summary;
-              mem.strengths = res.data.data.strengths;
-              mem.areasToImprove = res.data.data.areasToImprove;
-              mem.recommendations = res.data.data.recommendations;
-              mem.reportStatus = 'ready';
-            }
-          }).catch(e => logger.warn(`Direct report trigger notice: ${e.message}`));
-        } catch (e) {
-          // ignore
-        }
-      }
-
-      // Invalidate User Dashboard stats cache via user-service
-      try {
-        await axios.post(`${USER_SERVICE_URL}/internal/invalidate-cache`, {
-          userId: user._id
-        });
-      } catch (e) {
-        // non-blocking
       }
 
       return res.json({
@@ -593,7 +736,14 @@ app.post('/api/interviews/:id/answer', async (req, res, next) => {
         data: {
           finished: true,
           feedback: evaluation.feedback,
-          message: 'All questions completed! Preparing your comprehensive performance report...'
+          evaluation: {
+            score: evaluation.score,
+            feedback: evaluation.feedback,
+            suggestedImprovements: evaluation.suggestedImprovements,
+            source: evaluation.source
+          },
+          overallScore: interview.overallScore,
+          message: 'All questions completed! Your comprehensive performance report is ready.'
         }
       });
     }
@@ -602,27 +752,17 @@ app.post('/api/interviews/:id/answer', async (req, res, next) => {
   }
 });
 
-// GET /api/interviews/:id/report: Fetch completed report
+// GET /api/interviews/:id/report: Fetch completed report (scoped to candidate)
 app.get('/api/interviews/:id/report', async (req, res, next) => {
   try {
     const user = await getUserIdFromHeader(req);
-    let interview = null;
-
-    if (mongoose.connection.readyState === 1) {
-      try {
-        interview = await Interview.findById(req.params.id);
-      } catch (e) {
-        // fallback
-      }
-    }
-
-    if (!interview) {
-      interview = memInterviews.get(req.params.id);
-    }
+    const interview = await getSessionRecord(req.params.id);
 
     if (!interview) {
       return next(new AppError('Interview report not found', 404, ErrorCodes.NOT_FOUND));
     }
+
+    assertSessionOwnership(interview, user);
 
     res.json({
       success: true,
@@ -636,5 +776,6 @@ app.get('/api/interviews/:id/report', async (req, res, next) => {
 app.use(errorHandler);
 
 app.listen(PORT, () => {
-  logger.info(`Interview Service running on port ${PORT}`);
+  const llm = getLLMConfig();
+  logger.info(`Interview Service running on port ${PORT} (LLM: ${llm.provider}/${llm.model}, configured=${llm.isConfigured})`);
 });

@@ -11,9 +11,9 @@ import {
   AppError,
   ErrorCodes,
   errorHandler,
-  llmEvaluateAnswerSchema,
+  llmEvaluateAnswerExtendedSchema,
   llmGenerateReportSchema,
-  executeStructuredPrompt
+  executeStructuredPromptWithMeta
 } from '@fresher-ai/shared';
 
 dotenv.config();
@@ -59,8 +59,16 @@ export async function evaluateAnswerLogic({ question, answer, code, role, type, 
       efficiency: 0,
       creativity: 0,
       problemSolving: 0,
-      feedback: "No answer was provided, so it's impossible to assess the candidate's knowledge.",
-      suggestedImprovements: ["Provide an answer."]
+      feedback: "No answer was provided within the time limit, so it's impossible to assess your knowledge on this question.",
+      suggestedImprovements: ["Provide a concise explanation even if you are unsure of every detail."],
+      detectedStrengths: [],
+      detectedGaps: ["Timed out / empty response"],
+      followUpCandidate: false,
+      followUpAngle: '',
+      source: 'system_timeout',
+      provider: null,
+      model: null,
+      fallbackReason: null
     };
   }
 
@@ -79,43 +87,63 @@ Strictly evaluate the candidate's answer on the following 0-100 metrics:
 - efficiency (algorithmic optimality or concise reasoning)
 - creativity (novel approaches or insightful connections)
 - problemSolving (structured analytical methodology)
-- feedback (1-2 friendly, constructive sentences)
-- suggestedImprovements (3 short, actionable improvement bullet points)
+- feedback (1-2 friendly, specific sentences referencing what the candidate actually said)
+- suggestedImprovements (2-3 short, actionable improvement bullet points)
+- detectedStrengths (1-3 specific concepts the candidate explained well)
+- detectedGaps (1-3 missing concepts or areas where depth was lacking)
+- followUpCandidate (boolean: true if the answer mentioned an interesting technology/decision worth probing deeper OR left an important gap to follow up on)
+- followUpAngle (if followUpCandidate is true, a short phrase describing what to probe next, e.g. "why JWT over session cookies and refresh token rotation")
 
 Output format: JSON matching the schema.`;
 
   const fallbackGenerator = () => {
-    // Dynamic score based on answer length and technical keywords
-    const len = answer.trim().length;
-    let baseScore = Math.min(90, Math.max(45, Math.floor(40 + len / 6)));
-    if (code && code.trim().length > 15) baseScore = Math.min(95, baseScore + 8);
+    const trimmed = answer.trim();
+    const words = trimmed.split(/\s+/).filter(Boolean).length;
+    const hasCode = Boolean(code && code.trim().length > 15);
+    const hasTechnicalDepth = /jwt|session|redis|cache|index|b-tree|complexity|o\(n\)|async|promise|thread|mutex|sql|acid|docker|microservice|react|hook|state|api|http|security|xss|csrf/i.test(trimmed);
+
+    let baseScore = Math.min(88, Math.max(42, Math.floor(38 + words * 1.1)));
+    if (hasCode) baseScore = Math.min(94, baseScore + 10);
+    if (hasTechnicalDepth) baseScore = Math.min(92, baseScore + 6);
 
     return {
       score: baseScore,
-      clarity: Math.min(100, baseScore + 3),
-      relevance: Math.min(100, baseScore + 4),
-      communication: Math.min(100, baseScore + 1),
+      clarity: Math.min(96, baseScore + 2),
+      relevance: Math.min(96, baseScore + 3),
+      communication: Math.min(95, baseScore + 1),
       correctness: baseScore,
-      detail: Math.max(30, baseScore - 5),
-      efficiency: Math.min(100, baseScore + 2),
-      creativity: Math.max(40, baseScore - 4),
-      problemSolving: Math.min(100, baseScore + 3),
-      feedback: "Clear explanation with good foundational awareness. Adding specific production examples would elevate your answer further.",
+      detail: Math.max(30, baseScore - 4),
+      efficiency: Math.min(96, baseScore + 2),
+      creativity: Math.max(35, baseScore - 4),
+      problemSolving: Math.min(96, baseScore + 3),
+      feedback: `[Fallback Evaluation] Evaluated based on response length (${words} words)${hasCode ? ' and submitted code' : ''}. Configure a valid LLM API key for deep semantic grading.`,
       suggestedImprovements: [
-        "Include more concrete implementation details or edge cases.",
-        "Mention performance trade-offs or scalability considerations.",
-        "Structure your response with the STAR (Situation, Task, Action, Result) method."
-      ]
+        "Include concrete implementation details, edge cases, and trade-offs.",
+        "Mention time/space complexity or scalability implications.",
+        "Support claims with a specific project example."
+      ],
+      detectedStrengths: hasTechnicalDepth ? ['Used relevant technical terminology'] : ['Attempted structured response'],
+      detectedGaps: ['Deep semantic LLM grading unavailable (fallback mode)'],
+      followUpCandidate: words >= 6,
+      followUpAngle: words >= 6 ? 'trade-offs and edge cases of your chosen approach' : ''
     };
   };
 
-  return await executeStructuredPrompt({
+  const { data, meta } = await executeStructuredPromptWithMeta({
     prompt,
-    schema: llmEvaluateAnswerSchema,
+    schema: llmEvaluateAnswerExtendedSchema,
     systemMessage: 'You are an exacting Engineering Hiring Director. Output ONLY valid JSON.',
     fallbackGenerator,
     temperature: 0.1
   });
+
+  return {
+    ...data,
+    source: meta.source,
+    provider: meta.provider,
+    model: meta.model,
+    fallbackReason: meta.fallbackReason
+  };
 }
 
 // POST /internal/evaluate: Evaluate single answer
@@ -132,14 +160,22 @@ app.post('/internal/evaluate', async (req, res, next) => {
 // ==========================================
 // Comprehensive Final Report Chain
 // ==========================================
-export async function generateFinalReportForInterview(interviewId) {
+export async function generateFinalReportForInterview(interviewId, inlineInterview = null) {
   logger.info(`Starting report synthesis for interview: ${interviewId}`);
-  const interviewsCollection = mongoose.connection.collection('interviews');
-  const interview = await interviewsCollection.findOne({ _id: new mongoose.Types.ObjectId(interviewId) });
+  let interview = inlineInterview;
+  const mongoConnected = mongoose.connection.readyState === 1;
+
+  if (!interview && mongoConnected) {
+    const interviewsCollection = mongoose.connection.collection('interviews');
+    const query = mongoose.Types.ObjectId.isValid(interviewId)
+      ? { _id: new mongoose.Types.ObjectId(interviewId) }
+      : { _id: interviewId };
+    interview = await interviewsCollection.findOne(query);
+  }
 
   if (!interview) {
     logger.error(`Interview not found for report generation: ${interviewId}`);
-    return;
+    return null;
   }
 
   // Calculate overall score: rounded mean of valid question scores
@@ -148,17 +184,19 @@ export async function generateFinalReportForInterview(interviewId) {
   const total = scores.reduce((acc, curr) => acc + curr, 0);
   const overallScore = scores.length > 0 ? Math.round(total / scores.length) : 0;
 
-  const prompt = `Synthesize a comprehensive final performance evaluation for a 6-question mock interview:
+  const prompt = `Synthesize a comprehensive final performance evaluation for a ${questions.length}-question mock interview:
 Role: "${interview.role}"
 Interview Type: "${interview.type}"
 Computed Overall Score: ${overallScore}/100
+Strong Areas Observed: ${JSON.stringify(interview.strongAreas || [])}
+Weak Areas Observed: ${JSON.stringify(interview.weakAreas || [])}
 
 Detailed Questions and Answers:
-${questions.map((q, i) => `Q${i + 1} (${q.difficulty}): ${q.text}\nAnswer: ${q.answer}\nScore: ${q.scores?.score}/100\nFeedback: ${q.feedback}\n`).join('\n')}
+${questions.map((q, i) => `Q${i + 1} (${q.difficulty}, Topic: ${q.topic || 'General'}, Follow-up: ${Boolean(q.isFollowUp)}): ${q.text}\nAnswer: ${q.answer}\nScore: ${q.scores?.score}/100\nFeedback: ${q.feedback}\n`).join('\n')}
 
 Generate:
 1. overallScore (set to ${overallScore})
-2. summary (a comprehensive 3-4 sentence paragraph highlighting overall competence, technical readiness, and potential)
+2. summary (a comprehensive 3-4 sentence paragraph highlighting overall competence, specific strengths, and gaps based on the candidate's actual answers)
 3. strengths (3-5 concrete strengths demonstrated during the interview)
 4. areasToImprove (3-5 critical development areas or gaps identified)
 5. recommendations (3-5 high-leverage preparation steps for upcoming live interviews)
@@ -167,25 +205,26 @@ Output format: JSON matching the schema.`;
 
   const fallbackGenerator = () => ({
     overallScore,
-    summary: `The candidate completed all 6 interview stages for the ${interview.role} role, demonstrating good foundational knowledge and clear communication. With targeted refinement in system design and deep implementation details, the candidate is well-positioned for junior to mid-level engineering opportunities.`,
-    strengths: [
-      'Strong conceptual clarity across fundamental concepts and terminology',
-      'Articulate communication style with logical step-by-step reasoning',
-      'Effective handling of problem-solving challenges and structured syntax'
-    ],
-    areasToImprove: [
-      'Deepen understanding of edge cases and concurrency error handling',
-      'Expand on quantifiable metrics and architectural trade-offs',
-      'Practice writing more production-hardened code snippets under time limits'
-    ],
+    summary: `[Fallback Report] The candidate completed ${questions.length} interview stages for the ${interview.role} role with an average score of ${overallScore}/100.`,
+    strengths: (interview.strongAreas && interview.strongAreas.length >= 2)
+      ? interview.strongAreas.slice(0, 4)
+      : [
+          'Completed all interview stages within time limits',
+          'Demonstrated foundational awareness across core topics'
+        ],
+    areasToImprove: (interview.weakAreas && interview.weakAreas.length >= 2)
+      ? interview.weakAreas.slice(0, 4)
+      : [
+          'Deepen understanding of edge cases and production trade-offs',
+          'Expand answers with concrete examples and complexity analysis'
+        ],
     recommendations: [
-      'Practice whiteboarding algorithm problems with strict time constraints.',
-      'Review modern design patterns and database indexing optimization strategies.',
-      'Refine personal project explanations using the STAR technique to emphasize real impact.'
+      'Practice articulating architectural trade-offs and edge cases.',
+      'Review core CS fundamentals and practice timed coding problems.'
     ]
   });
 
-  const reportData = await executeStructuredPrompt({
+  const { data: reportData, meta } = await executeStructuredPromptWithMeta({
     prompt,
     schema: llmGenerateReportSchema,
     systemMessage: 'You are a Principal Engineering Director producing a final hiring panel summary. Output ONLY valid JSON.',
@@ -193,24 +232,43 @@ Output format: JSON matching the schema.`;
     temperature: 0.2
   });
 
-  // Update interview document in MongoDB
-  await interviewsCollection.updateOne(
-    { _id: new mongoose.Types.ObjectId(interviewId) },
-    {
-      $set: {
-        overallScore,
-        summary: reportData.summary,
-        strengths: reportData.strengths,
-        areasToImprove: reportData.areasToImprove,
-        recommendations: reportData.recommendations,
-        reportStatus: 'ready',
-        status: 'completed',
-        completedAt: new Date()
-      }
-    }
-  );
+  const fullReport = {
+    ...reportData,
+    overallScore,
+    source: meta.source,
+    provider: meta.provider,
+    model: meta.model,
+    fallbackReason: meta.fallbackReason
+  };
 
-  logger.info(`Final report generated and persisted successfully for interview: ${interviewId}`);
+  // Update interview document in MongoDB if connected
+  if (mongoConnected) {
+    try {
+      const interviewsCollection = mongoose.connection.collection('interviews');
+      const query = mongoose.Types.ObjectId.isValid(interviewId)
+        ? { _id: new mongoose.Types.ObjectId(interviewId) }
+        : { _id: interviewId };
+      await interviewsCollection.updateOne(
+        query,
+        {
+          $set: {
+            overallScore,
+            summary: reportData.summary,
+            strengths: reportData.strengths,
+            areasToImprove: reportData.areasToImprove,
+            recommendations: reportData.recommendations,
+            reportStatus: 'ready',
+            status: 'completed',
+            completedAt: new Date()
+          }
+        }
+      );
+    } catch (dbErr) {
+      logger.warn(`MongoDB report persistence notice: ${dbErr.message}`);
+    }
+  }
+
+  logger.info(`Final report generated (${meta.source}) for interview: ${interviewId}`);
 
   // Invalidate Redis dashboard cache
   if (interview.userId) {
@@ -223,14 +281,17 @@ Output format: JSON matching the schema.`;
     }
   }
 
-  return reportData;
+  return fullReport;
 }
 
-// POST /internal/generate-report: Direct endpoint (fallback when BullMQ is bypassed)
+// POST /internal/generate-report: Direct endpoint (supports inlineInterview when MongoDB is offline)
 app.post('/internal/generate-report', async (req, res, next) => {
   try {
-    const { interviewId } = req.body;
-    const report = await generateFinalReportForInterview(interviewId);
+    const { interviewId, interviewData = null } = req.body;
+    const report = await generateFinalReportForInterview(interviewId, interviewData);
+    if (!report) {
+      return next(new AppError('Interview not found for report generation', 404, ErrorCodes.NOT_FOUND));
+    }
     res.json({ success: true, data: report });
   } catch (err) {
     next(err);

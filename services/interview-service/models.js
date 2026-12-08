@@ -3,7 +3,15 @@ import mongoose from 'mongoose';
 const questionSchema = new mongoose.Schema({
   index: { type: Number, required: true },
   text: { type: String, required: true },
+  topic: { type: String, default: 'General' },
   difficulty: { type: String, enum: ['easy', 'medium', 'hard'], required: true },
+  isFollowUp: { type: Boolean, default: false },
+  followUpReason: { type: String, default: '' },
+  requiresCode: { type: Boolean, default: false },
+  source: { type: String, enum: ['llm', 'fallback', 'seed'], default: 'llm' },
+  provider: { type: String, default: '' },
+  model: { type: String, default: '' },
+  fallbackReason: { type: String, default: '' },
   askedAt: { type: Date, default: Date.now },
   answer: { type: String, default: '' },
   code: { type: String, default: '' },
@@ -20,13 +28,25 @@ const questionSchema = new mongoose.Schema({
     problemSolving: { type: Number, default: 0 }
   },
   feedback: { type: String, default: '' },
-  suggestedImprovements: [{ type: String }]
+  suggestedImprovements: [{ type: String }],
+  evaluationSource: { type: String, default: '' }
+}, { _id: false });
+
+const toolLogSchema = new mongoose.Schema({
+  toolName: { type: String, required: true },
+  summary: { type: String, default: '' },
+  timestamp: { type: Date, default: Date.now }
 }, { _id: false });
 
 const interviewSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
+    required: true,
+    index: true
+  },
+  candidateId: {
+    type: String,
     required: true,
     index: true
   },
@@ -44,6 +64,14 @@ const interviewSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  resumeContext: {
+    type: String,
+    default: ''
+  },
+  resumeAnalysis: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null
+  },
   status: {
     type: String,
     enum: ['in_progress', 'completed'],
@@ -58,6 +86,19 @@ const interviewSchema = new mongoose.Schema({
     type: Number,
     default: 1
   },
+  currentTopic: {
+    type: String,
+    default: 'Introduction & Core Concepts'
+  },
+  coveredTopics: [{ type: String }],
+  difficulty: {
+    type: String,
+    enum: ['easy', 'medium', 'hard'],
+    default: 'easy'
+  },
+  strongAreas: [{ type: String }],
+  weakAreas: [{ type: String }],
+  toolHistory: [toolLogSchema],
   questions: [questionSchema],
   overallScore: {
     type: Number,
@@ -75,6 +116,10 @@ const interviewSchema = new mongoose.Schema({
     enum: ['pending', 'ready', 'failed'],
     default: 'pending'
   },
+  reportSource: {
+    type: String,
+    default: ''
+  },
   startedAt: {
     type: Date,
     default: Date.now
@@ -87,7 +132,7 @@ const interviewSchema = new mongoose.Schema({
 
 // Compound indexes
 interviewSchema.index({ userId: 1, createdAt: -1 });
+interviewSchema.index({ candidateId: 1, createdAt: -1 });
 interviewSchema.index({ userId: 1, status: 1, type: 1 });
 
 export const Interview = mongoose.model('Interview', interviewSchema);
-

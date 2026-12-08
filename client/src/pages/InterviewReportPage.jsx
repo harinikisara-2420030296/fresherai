@@ -239,10 +239,27 @@ export default function InterviewReportPage() {
             const scores = q.scores || {};
             return (
               <div key={idx} className="dark-card p-6 text-white space-y-4 break-inside-avoid">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                    Question {q.index || idx + 1}
-                  </span>
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                      Question {q.index || idx + 1}
+                    </span>
+                    {q.topic && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-md bg-white/5 text-gray-300 font-medium">
+                        {q.topic}
+                      </span>
+                    )}
+                    {q.isFollowUp && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-950/70 border border-purple-500/40 text-purple-200 font-semibold">
+                        Follow-Up
+                      </span>
+                    )}
+                    {q.source === 'fallback' && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950/70 border border-amber-500/40 text-amber-300 font-semibold">
+                        Fallback
+                      </span>
+                    )}
+                  </div>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-white/10 text-gray-300 font-semibold capitalize">
                     {q.difficulty || 'medium'}
                   </span>

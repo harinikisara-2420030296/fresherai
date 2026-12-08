@@ -376,6 +376,37 @@ app.get('/api/dashboard/stats', requireAuth, async (req, res, next) => {
 // Internal Service Endpoints
 // ==========================================
 
+// GET /internal/user/:identifier
+app.get('/internal/user/:identifier', async (req, res) => {
+  const { identifier } = req.params;
+
+  if (mongoose.connection.readyState === 1) {
+    try {
+      let user = null;
+      if (mongoose.Types.ObjectId.isValid(identifier)) {
+        user = await User.findById(identifier);
+      }
+      if (!user) {
+        user = await User.findOne({ firebaseUid: identifier });
+      }
+      if (user) {
+        return res.json({ success: true, data: user });
+      }
+    } catch (e) {
+      // fallback to memory
+    }
+  }
+
+  const memUser = memUsers.get(identifier) ||
+    Array.from(memUsers.values()).find(u => u._id.toString() === identifier || u.firebaseUid === identifier);
+
+  if (memUser) {
+    return res.json({ success: true, data: memUser });
+  }
+
+  res.status(404).json({ success: false, message: 'User not found' });
+});
+
 // POST /internal/deduct-coins
 app.post('/internal/deduct-coins', async (req, res, next) => {
   try {
@@ -383,7 +414,9 @@ app.post('/internal/deduct-coins', async (req, res, next) => {
 
     if (mongoose.connection.readyState === 1) {
       try {
-        const user = await User.findById(userId);
+        const user = mongoose.Types.ObjectId.isValid(userId)
+          ? await User.findById(userId)
+          : await User.findOne({ firebaseUid: userId });
         if (user) {
           if (user.coins < amount) {
             return next(new AppError('Insufficient coins to start interview', 400, ErrorCodes.INSUFFICIENT_COINS));
@@ -398,7 +431,9 @@ app.post('/internal/deduct-coins', async (req, res, next) => {
     }
 
     // In memory
-    const user = Array.from(memUsers.values()).find(u => u._id.toString() === userId.toString()) || defaultDemoUser;
+    const user = memUsers.get(userId) ||
+      Array.from(memUsers.values()).find(u => u._id.toString() === userId.toString() || u.firebaseUid === userId) ||
+      defaultDemoUser;
     if ((user.coins || 0) < amount) {
       return next(new AppError('Insufficient coins to start interview', 400, ErrorCodes.INSUFFICIENT_COINS));
     }
@@ -416,7 +451,9 @@ app.post('/internal/update-resume', async (req, res, next) => {
 
     if (mongoose.connection.readyState === 1) {
       try {
-        const user = await User.findById(userId);
+        const user = mongoose.Types.ObjectId.isValid(userId)
+          ? await User.findById(userId)
+          : await User.findOne({ firebaseUid: userId });
         if (user) {
           user.resume = { fileName, text, uploadedAt: new Date() };
           await user.save();
@@ -427,7 +464,9 @@ app.post('/internal/update-resume', async (req, res, next) => {
       }
     }
 
-    const user = Array.from(memUsers.values()).find(u => u._id.toString() === userId.toString()) || defaultDemoUser;
+    const user = memUsers.get(userId) ||
+      Array.from(memUsers.values()).find(u => u._id.toString() === userId.toString() || u.firebaseUid === userId) ||
+      defaultDemoUser;
     user.resume = { fileName, text, uploadedAt: new Date().toISOString() };
     res.json({ success: true, data: user.resume });
   } catch (err) {

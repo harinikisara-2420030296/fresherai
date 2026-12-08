@@ -147,3 +147,34 @@ export const llmGenerateQuestionSchema = z.object({
   question: z.string().min(10)
 });
 
+export const llmResumeAnalysisSchema = z.object({
+  candidateName: z.string().default('Candidate'),
+  primaryRoleFit: z.string().default('Software Engineer'),
+  experienceLevel: z.enum(['fresher', 'junior', 'intermediate']).default('fresher'),
+  skills: z.array(z.string()).default([]),
+  projects: z.array(z.object({
+    name: z.string(),
+    technologies: z.array(z.string()).default([]),
+    summary: z.string().default('')
+  })).default([]),
+  suggestedTopics: z.array(z.string()).min(1)
+});
+
+export const llmAgentQuestionSchema = z.object({
+  question: z.string().min(10),
+  topic: z.string().min(2).default('Core Concepts'),
+  difficulty: z.enum(['easy', 'medium', 'hard']).default('medium'),
+  isFollowUp: z.boolean().default(false),
+  followUpReason: z.string().optional().default(''),
+  requiresCode: z.boolean().default(false),
+  expectedConcepts: z.array(z.string()).optional().default([])
+});
+
+export const llmEvaluateAnswerExtendedSchema = llmEvaluateAnswerSchema.extend({
+  detectedStrengths: z.array(z.string()).optional().default([]),
+  detectedGaps: z.array(z.string()).optional().default([]),
+  followUpCandidate: z.boolean().optional().default(false),
+  followUpAngle: z.string().optional().default('')
+});
+
+

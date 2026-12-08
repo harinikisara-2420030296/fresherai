@@ -565,56 +565,56 @@ export const getFallbackInterviewReport = (sessionId = 'session_demo_1', role = 
 
   const questionBreakdown = questions.length > 0
     ? questions.map((q, idx) => ({
-        index: q.index || idx + 1,
-        text: q.text,
-        answer: answers[idx] || 'Candidate provided a structured response.',
-        score: scores[idx]?.score || 85,
-        feedback: scores[idx]?.feedback || 'Good structured response with clear practical reasoning.'
-      }))
+      index: q.index || idx + 1,
+      text: q.text,
+      answer: answers[idx] || 'Candidate provided a structured response.',
+      score: scores[idx]?.score || 85,
+      feedback: scores[idx]?.feedback || 'Good structured response with clear practical reasoning.'
+    }))
     : [
-        {
-          index: 1,
-          text: `Can you walk me through the architecture and lifecycle of a modern ${role} application?`,
-          answer: 'Explained client-server request cycle, middleware layers, routing, data access, and asynchronous response delivery.',
-          score: 90,
-          feedback: 'Excellent breadth of knowledge. Well-structured explanation covering both network and application layers.'
-        },
-        {
-          index: 2,
-          text: 'How do you approach database schema design and optimization under high concurrency?',
-          answer: 'Discussed normalization vs denormalization, B-Tree indexing, compound indexes, connection pooling, and read-replica strategies.',
-          score: 88,
-          feedback: 'Strong grasp of indexing and scaling reads. Good mention of connection pooling.'
-        },
-        {
-          index: 3,
-          text: 'Explain how you identify, isolate, and debug an asynchronous race condition or memory leak.',
-          answer: 'Outlined heap snapshots, Chrome DevTools memory profiling, logging request timestamps, and using mutex locks.',
-          score: 87,
-          feedback: 'Practical and methodical debugging mindset.'
-        },
-        {
-          index: 4,
-          text: 'What are the architectural trade-offs between monolithic architecture and microservices?',
-          answer: 'Detailed deployment independence and fault isolation vs network latency, operational overhead, and distributed transactions.',
-          score: 89,
-          feedback: 'Nuanced understanding of operational complexity and when microservices are genuinely warranted.'
-        },
-        {
-          index: 5,
-          text: 'Describe how you profile and optimize an API endpoint with high response latency.',
-          answer: 'Used APM profiling, identified slow database N+1 queries, added Redis caching layer, and optimized payload serialization.',
-          score: 91,
-          feedback: 'Outstanding practical approach with immediate impact.'
-        },
-        {
-          index: 6,
-          text: 'How do you implement authentication and protect against vulnerabilities like XSS, CSRF, and injection?',
-          answer: 'Explained httpOnly secure cookies, parameterized queries, Content Security Policy headers, and rate limiting.',
-          score: 86,
-          feedback: 'Comprehensive security hygiene covering transport, application, and database defense in depth.'
-        }
-      ];
+      {
+        index: 1,
+        text: `Can you walk me through the architecture and lifecycle of a modern ${role} application?`,
+        answer: 'Explained client-server request cycle, middleware layers, routing, data access, and asynchronous response delivery.',
+        score: 90,
+        feedback: 'Excellent breadth of knowledge. Well-structured explanation covering both network and application layers.'
+      },
+      {
+        index: 2,
+        text: 'How do you approach database schema design and optimization under high concurrency?',
+        answer: 'Discussed normalization vs denormalization, B-Tree indexing, compound indexes, connection pooling, and read-replica strategies.',
+        score: 88,
+        feedback: 'Strong grasp of indexing and scaling reads. Good mention of connection pooling.'
+      },
+      {
+        index: 3,
+        text: 'Explain how you identify, isolate, and debug an asynchronous race condition or memory leak.',
+        answer: 'Outlined heap snapshots, Chrome DevTools memory profiling, logging request timestamps, and using mutex locks.',
+        score: 87,
+        feedback: 'Practical and methodical debugging mindset.'
+      },
+      {
+        index: 4,
+        text: 'What are the architectural trade-offs between monolithic architecture and microservices?',
+        answer: 'Detailed deployment independence and fault isolation vs network latency, operational overhead, and distributed transactions.',
+        score: 89,
+        feedback: 'Nuanced understanding of operational complexity and when microservices are genuinely warranted.'
+      },
+      {
+        index: 5,
+        text: 'Describe how you profile and optimize an API endpoint with high response latency.',
+        answer: 'Used APM profiling, identified slow database N+1 queries, added Redis caching layer, and optimized payload serialization.',
+        score: 91,
+        feedback: 'Outstanding practical approach with immediate impact.'
+      },
+      {
+        index: 6,
+        text: 'How do you implement authentication and protect against vulnerabilities like XSS, CSRF, and injection?',
+        answer: 'Explained httpOnly secure cookies, parameterized queries, Content Security Policy headers, and rate limiting.',
+        score: 86,
+        feedback: 'Comprehensive security hygiene covering transport, application, and database defense in depth.'
+      }
+    ];
 
   return {
     _id: sessionId,
